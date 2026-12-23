@@ -11,55 +11,67 @@ namespace SUPERPOWERS;
 public class Superpowers : BasePlugin
 {
     public override string ModuleName => "CS2 SUPERPOWERS";
-    public override string ModuleVersion => "0.2.0";
+    public override string ModuleVersion => "0.3.0";
     public override string ModuleAuthor => "SUPERPOWERS";
-    public override string ModuleDescription => "Custom Superpowers Game Mode";
+    public override string ModuleDescription => "Superpowers Game Mode";
 
-    private readonly Dictionary<int, string> _chosenPowers = new();
+    private readonly Dictionary<int, string> chosenPowers = new();
+    private readonly Dictionary<int, DateTime> cooldowns = new();
 
-    private readonly (string Name, string Description)[] _powers =
+    private const int LightningDamage = 30;
+    private const float LightningRange = 700f;
+    private const int CooldownSeconds = 10;
+
+    private readonly (string Name, string Description)[] powers =
     {
-        ("⚡ LIGHTNING", "Blyskawice"),
-        ("🔥 FIRE", "Ogień"),
-        ("❄️ ICE", "Zamrażanie"),
-        ("💨 SPEED", "Szybkość"),
-        ("👻 INVISIBILITY", "Niewidzialność"),
-        ("🌀 TELEPORT", "Teleportacja"),
-        ("🧲 TELEKINESIS", "Telekineza"),
-        ("❤️ HEALING", "Leczenie")
+        ("LIGHTNING", "Blyskawice"),
+        ("FIRE", "Ogień"),
+        ("ICE", "Zamrażanie"),
+        ("SPEED", "Szybkość"),
+        ("INVISIBILITY", "Niewidzialność"),
+        ("TELEPORT", "Teleportacja"),
+        ("TELEKINESIS", "Telekineza"),
+        ("HEALING", "Leczenie")
     };
 
     public override void Load(bool hotReload)
     {
         RegisterEventHandler<EventRoundStart>((gameEvent, info) =>
         {
-            _chosenPowers.Clear();
+            chosenPowers.Clear();
+            cooldowns.Clear();
 
             Server.NextFrame(() =>
             {
                 foreach (var player in Utilities.GetPlayers())
                 {
-                    if (!player.IsValid)
-                        continue;
-
-                    OpenPowerMenu(player);
+                    if (player.IsValid)
+                        OpenPowerMenu(player);
                 }
             });
 
             return HookResult.Continue;
         });
 
-        Console.WriteLine("[SUPERPOWERS] Power selection system loaded!");
+        RegisterListener<Listeners.OnPlayerButtonsChanged>(
+            (player, pressed, released) =>
+            {
+                if ((pressed & PlayerButtons.Use) != 0)
+                    ActivatePower(player);
+            });
+
+        Console.WriteLine("[SUPERPOWERS] Version 0.3.0 loaded!");
     }
 
     private void OpenPowerMenu(CCSPlayerController player)
     {
-        var randomPowers = _powers
+        var randomPowers = powers
             .OrderBy(x => Random.Shared.Next())
             .Take(3)
             .ToList();
 
-        var menu = new CenterHtmlMenu("⚡ CS2 SUPERPOWERS - WYBIERZ MOC", this);
+        var menu = new CenterHtmlMenu(
+            "CS2 SUPERPOWERS - WYBIERZ MOC", this);
 
         foreach (var power in randomPowers)
         {
@@ -68,15 +80,13 @@ public class Superpowers : BasePlugin
                 (controller, option) =>
                 {
                     SelectPower(controller, power.Name);
-                }
-            );
+                });
         }
 
         menu.Open(player);
 
         player.PrintToChat(
-            " \x04[SUPERPOWERS]\x01 Wybierz jedną z trzech dostępnych mocy!"
-        );
+            " \x04[SUPERPOWERS]\x01 Wybierz swoją moc!");
     }
 
     private void SelectPower(CCSPlayerController player, string powerName)
@@ -84,24 +94,102 @@ public class Superpowers : BasePlugin
         if (!player.IsValid)
             return;
 
-        if (_chosenPowers.ContainsKey(player.Slot))
-        {
-            player.PrintToChat(
-                " \x04[SUPERPOWERS]\x01 Masz już wybraną moc na tę rundę!"
-            );
+        if (chosenPowers.ContainsKey(player.Slot))
             return;
-        }
 
-        _chosenPowers[player.Slot] = powerName;
+        chosenPowers[player.Slot] = powerName;
 
         MenuManager.CloseActiveMenu(player);
 
         player.PrintToChat(
-            $" \x04[SUPERPOWERS]\x01 Wybrałeś moc: \x06{powerName}"
-        );
+            $" \x04[SUPERPOWERS]\x01 Wybrano: \x06{powerName}");
+
+        player.PrintToChat(
+            " \x04[SUPERPOWERS]\x01 Naciśnij E, aby użyć swojej mocy!");
+    }
+
+    private void ActivatePower(CCSPlayerController player)
+    {
+        if (!player.IsValid || !player.PlayerPawn.IsValid)
+            return;
+
+        if (!chosenPowers.TryGetValue(player.Slot, out string? power))
+            return;
+
+        if (power == "LIGHTNING")
+            UseLightning(player);
+    }
+
+    private void UseLightning(CCSPlayerController player)
+    {
+        if (cooldowns.TryGetValue(player.Slot, out DateTime nextUse)
+            && DateTime.UtcNow < nextUse)
+        {
+            int remaining = Math.Max(
+                1, (int)Math.Ceiling(
+                    (nextUse - DateTime.UtcNow).TotalSeconds));
+
+            player.PrintToChat(
+                $" \x04[LIGHTNING]\x01 Odczekaj {remaining}s!");
+            return;
+        }
+
+        var attackerPawn = player.PlayerPawn.Value;
+
+        if (attackerPawn == null || attackerPawn.AbsOrigin == null)
+            return;
+
+        var origin = attackerPawn.AbsOrigin;
+
+        var target = Utilities.GetPlayers()
+            .Where(p => p.IsValid
+                && p.Slot != player.Slot
+                && p.TeamNum != player.TeamNum
+                && p.PlayerPawn.IsValid
+                && p.PlayerPawn.Value!.Health > 0)
+            .Select(p => new
+            {
+                Player = p,
+                Pawn = p.PlayerPawn.Value!,
+                Position = p.PlayerPawn.Value!.AbsOrigin
+            })
+            .Where(x => x.Position != null)
+            .Select(x => new
+            {
+                x.Player,
+                x.Pawn,
+                Distance = Math.Sqrt(
+                    Math.Pow(x.Position!.X - origin.X, 2) +
+                    Math.Pow(x.Position.Y - origin.Y, 2) +
+                    Math.Pow(x.Position.Z - origin.Z, 2))
+            })
+            .Where(x => x.Distance <= LightningRange)
+            .OrderBy(x => x.Distance)
+            .FirstOrDefault();
+
+        if (target == null)
+        {
+            player.PrintToChat(
+                " \x04[LIGHTNING]\x01 Brak przeciwnika w zasięgu!");
+            return;
+        }
+
+        cooldowns[player.Slot] =
+            DateTime.UtcNow.AddSeconds(CooldownSeconds);
+
+        target.Pawn.Health = Math.Max(
+            1, target.Pawn.Health - LightningDamage);
+
+        Utilities.SetStateChanged(
+            target.Pawn, "CBaseEntity", "m_iHealth");
+
+        player.PrintToChat(
+            $" \x04[LIGHTNING]\x01 Trafiono {target.Player.PlayerName}!");
+
+        target.Player.PrintToChat(
+            " \x02[LIGHTNING]\x01 Zostałeś trafiony błyskawicą!");
 
         Console.WriteLine(
-            $"[SUPERPOWERS] {player.PlayerName} selected {powerName}"
-        );
+            $"[SUPERPOWERS] Lightning: {player.PlayerName} -> {target.Player.PlayerName}");
     }
 }
